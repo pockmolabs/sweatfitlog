@@ -1,10 +1,17 @@
 """Follow requests, followers' feed, likes and comments."""
+from bson import ObjectId
 from flask import request
 
 def register(app, db, current_user, utcnow, hit):
     follows, posts, users = db["follows"], db["posts"], db["users"]
     likes, comments = db["likes"], db["comments"]
     VISIBLE = ["followers", "link"]
+    blocks, reports = db["blocks"], db["reports"]
+
+    def blocked(pid):
+        """Everyone this user blocked, or who blocked them."""
+        rows = blocks.find({"$or": [{"by": pid}, {"user": pid}]})
+        return {r["user"] if r["by"] == pid else r["by"] for r in rows}
 
     def me():
         u = current_user()
@@ -55,7 +62,7 @@ def register(app, db, current_user, utcnow, hit):
             return {"error": "Too many requests. Please try again later."}, 429
         other = str(body().get("profile_id") or "").strip()
         # same answer whether or not the ID exists, so IDs cannot be probed
-        if other != pid and users.find_one({"profile_id": other}, {"_id": 1}):
+        if other != pid and other not in blocked(pid) and users.find_one({"profile_id": other}, {"_id": 1}):
             follows.update_one({"_id": f"{pid}>{other}"},
                                {"$setOnInsert": {"from": pid, "to": other, "accepted": False}}, upsert=True)
         return {"ok": True}
@@ -78,11 +85,11 @@ def register(app, db, current_user, utcnow, hit):
         out = []
         for p in posts.find({"user": {"$in": ids}, "visibility": {"$in": VISIBLE}}).sort("created", -1).limit(50):
             s = p.get("snapshot", {})  # no route or location in the feed
-            out.append({"key": p["_id"], "name": first_name(p["user"]), "title": p["title"], "date": p["date"],
+            out.append({"key": p["_id"], "user": p["user"], "name": first_name(p["user"]), "title": p["title"], "date": p["date"],
                         "distance_m": s.get("distance_m"), "seconds": s.get("seconds"),
                         "likes": likes.count_documents({"post": p["_id"]}),
                         "liked": bool(likes.find_one({"_id": f"{p['_id']}|{pid}"})),
-                        "comments": comments.count_documents({"post": p["_id"]})})
+                        "comments": comments.count_documents({"post": p["_id"], "user": {"$nin": list(blocked(pid))}})})
         return {"items": out}
 
     @route("/api/feed/<key>/like", "PUT")
@@ -100,8 +107,9 @@ def register(app, db, current_user, utcnow, hit):
     def list_comments(pid, key):
         if not visible_post(pid, key):
             return {"error": "Post not found."}, 404
-        rows = comments.find({"post": key}).sort("created", 1).limit(200)
-        return {"comments": [{"name": first_name(c["user"]), "text": c["text"]} for c in rows]}
+        rows = comments.find({"post": key, "user": {"$nin": list(blocked(pid))}}).sort("created", 1).limit(200)
+        return {"comments": [{"id": str(c["_id"]), "user": c["user"], "mine": c["user"] == pid,
+                              "name": first_name(c["user"]), "text": c["text"]} for c in rows]}
 
     @route("/api/feed/<key>/comments", "POST")
     def add_comment(pid, key):
@@ -113,8 +121,44 @@ def register(app, db, current_user, utcnow, hit):
         comments.insert_one({"post": key, "user": pid, "text": text, "created": utcnow()})
         return {"ok": True}
 
+    @route("/api/blocks", "GET")
+    def list_blocks(pid):
+        return {"blocked": [{"id": r["user"], "name": first_name(r["user"])} for r in blocks.find({"by": pid})]}
+
+    @route("/api/blocks", "POST")
+    def block(pid):
+        other = str(body().get("profile_id") or "")
+        if other != pid and users.find_one({"profile_id": other}, {"_id": 1}):
+            blocks.update_one({"_id": f"{pid}>{other}"}, {"$set": {"by": pid, "user": other}}, upsert=True)
+            follows.delete_many({"_id": {"$in": [f"{pid}>{other}", f"{other}>{pid}"]}})
+        return {"ok": True}
+
+    @route("/api/blocks/<other>", "DELETE")
+    def unblock(pid, other):
+        blocks.delete_one({"_id": f"{pid}>{other}"})
+        return {"ok": True}
+
+    @route("/api/reports", "POST")
+    def report(pid):
+        d = body()
+        p = visible_post(pid, str(d.get("post") or ""))
+        if not p:
+            return {"error": "Post not found."}, 404
+        if hit(f"report:{pid}", 3600) > 20:
+            return {"error": "Too many reports. Please try again later."}, 429
+        cid = str(d.get("comment") or "")
+        c = comments.find_one({"_id": ObjectId(cid), "post": p["_id"]}) if ObjectId.is_valid(cid) else None
+        target = c or p
+        # keep a copy of the text, so it can be reviewed even if it is deleted later
+        reports.insert_one({"by": pid, "about": target["user"], "post": p["_id"], "comment": cid if c else None,
+                            "text": c["text"] if c else p["title"], "reason": str(d.get("reason") or "")[:300],
+                            "created": utcnow(), "reviewed": False})
+        return {"ok": True}
+
 def cleanup(db, pid):
     """Call when an account is deleted."""
+    db["blocks"].delete_many({"$or": [{"by": pid}, {"user": pid}]})
+    db["reports"].delete_many({"by": pid})
     db["follows"].delete_many({"$or": [{"from": pid}, {"to": pid}]})
     mine = [p["_id"] for p in db["posts"].find({"user": pid}, {"_id": 1})]
     for name in ("likes", "comments"):
