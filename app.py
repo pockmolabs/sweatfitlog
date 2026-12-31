@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from html import escape
 
 from dotenv import load_dotenv
+import social
 from flask import Flask, Response, jsonify, request, send_from_directory, session, render_template_string
 from pymongo import MongoClient, ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -1240,7 +1241,7 @@ def delete_activity(aid):
 
 
 # ---------------- posts (feed) and public share pages ----------------
-VISIBILITY = {"me", "link"}
+VISIBILITY = {"me", "link", "followers"}
 MAX_POSTS = 1000
 
 
@@ -1668,6 +1669,7 @@ def delete_account():
     if not check_password_hash(u["password_hash"], str(data.get("password") or "")):
         return {"errors": {"password": "Password is incorrect."}}, 400
     pid = u["profile_id"]
+    social.cleanup(db, pid)  # before posts are removed
     user_progress.delete_many({"user": pid})
     activity.delete_many({"user": pid})
     sessions.delete_many({"user": pid})
@@ -1712,6 +1714,8 @@ def admin_stats():
         "note": "Active = opened the app. Worked out = ticked at least one exercise.",
     })
 
+
+social.register(app, db, current_user, utcnow, hit)
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000)

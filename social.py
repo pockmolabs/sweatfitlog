@@ -1,0 +1,121 @@
+"""Follow requests, followers' feed, likes and comments."""
+from flask import request
+
+def register(app, db, current_user, utcnow, hit):
+    follows, posts, users = db["follows"], db["posts"], db["users"]
+    likes, comments = db["likes"], db["comments"]
+    VISIBLE = ["followers", "link"]
+
+    def me():
+        u = current_user()
+        return u["profile_id"] if u else None
+
+    def first_name(pid):
+        u = users.find_one({"profile_id": pid}, {"name": 1})
+        return ((u or {}).get("name", "").split() or ["An athlete"])[0]
+
+    def body():
+        d = request.get_json(silent=True)
+        return d if isinstance(d, dict) else {}
+
+    def visible_post(pid, key):
+        p = posts.find_one({"_id": key})
+        if not p:
+            return None
+        if p["user"] == pid:
+            return p
+        ok = follows.find_one({"_id": f"{pid}>{p['user']}", "accepted": True})
+        return p if ok and p["visibility"] in VISIBLE else None
+
+    def route(rule, method):
+        def wrap(fn):
+            def view(**kw):
+                pid = me()
+                if not pid:
+                    return {"error": "Please sign in."}, 401
+                # JSON only, so other websites cannot post with the user's cookie
+                if method != "GET" and not request.is_json:
+                    return {"error": "JSON body required"}, 400
+                return fn(pid, **kw)
+            app.add_url_rule(rule, f"social_{fn.__name__}", view, methods=[method])
+            return fn
+        return wrap
+
+    @route("/api/follows", "GET")
+    def list_follows(pid):
+        def rows(query, other):
+            return [{"id": f[other], "name": first_name(f[other])} for f in follows.find(query).limit(500)]
+        return {"requests": rows({"to": pid, "accepted": False}, "from"),
+                "followers": rows({"to": pid, "accepted": True}, "from"),
+                "following": rows({"from": pid, "accepted": True}, "to")}
+
+    @route("/api/follows", "POST")
+    def request_follow(pid):
+        if hit(f"follow:{pid}", 3600) > 30:
+            return {"error": "Too many requests. Please try again later."}, 429
+        other = str(body().get("profile_id") or "").strip()
+        # same answer whether or not the ID exists, so IDs cannot be probed
+        if other != pid and users.find_one({"profile_id": other}, {"_id": 1}):
+            follows.update_one({"_id": f"{pid}>{other}"},
+                               {"$setOnInsert": {"from": pid, "to": other, "accepted": False}}, upsert=True)
+        return {"ok": True}
+
+    @route("/api/follows/<other>", "PUT")
+    def accept(pid, other):
+        follows.update_one({"_id": f"{other}>{pid}"}, {"$set": {"accepted": True}})
+        return {"ok": True}
+
+    @route("/api/follows/<other>", "DELETE")
+    def remove(pid, other):
+        """Unfollow, decline or remove a follower: ends the link in the direction given."""
+        key = f"{pid}>{other}" if body().get("direction") == "following" else f"{other}>{pid}"
+        follows.delete_one({"_id": key})
+        return {"ok": True}
+
+    @route("/api/feed", "GET")
+    def feed(pid):
+        ids = [f["to"] for f in follows.find({"from": pid, "accepted": True})]
+        out = []
+        for p in posts.find({"user": {"$in": ids}, "visibility": {"$in": VISIBLE}}).sort("created", -1).limit(50):
+            s = p.get("snapshot", {})  # no route or location in the feed
+            out.append({"key": p["_id"], "name": first_name(p["user"]), "title": p["title"], "date": p["date"],
+                        "distance_m": s.get("distance_m"), "seconds": s.get("seconds"),
+                        "likes": likes.count_documents({"post": p["_id"]}),
+                        "liked": bool(likes.find_one({"_id": f"{p['_id']}|{pid}"})),
+                        "comments": comments.count_documents({"post": p["_id"]})})
+        return {"items": out}
+
+    @route("/api/feed/<key>/like", "PUT")
+    def like(pid, key):
+        if not visible_post(pid, key):
+            return {"error": "Post not found."}, 404
+        doc = f"{key}|{pid}"
+        if body().get("liked"):
+            likes.update_one({"_id": doc}, {"$set": {"post": key, "user": pid}}, upsert=True)
+        else:
+            likes.delete_one({"_id": doc})
+        return {"ok": True}
+
+    @route("/api/feed/<key>/comments", "GET")
+    def list_comments(pid, key):
+        if not visible_post(pid, key):
+            return {"error": "Post not found."}, 404
+        rows = comments.find({"post": key}).sort("created", 1).limit(200)
+        return {"comments": [{"name": first_name(c["user"]), "text": c["text"]} for c in rows]}
+
+    @route("/api/feed/<key>/comments", "POST")
+    def add_comment(pid, key):
+        text = str(body().get("text") or "").strip()[:300]
+        if not visible_post(pid, key) or not text:
+            return {"error": "Could not add the comment."}, 400
+        if hit(f"comment:{pid}", 3600) > 60:
+            return {"error": "Too many comments. Please try again later."}, 429
+        comments.insert_one({"post": key, "user": pid, "text": text, "created": utcnow()})
+        return {"ok": True}
+
+def cleanup(db, pid):
+    """Call when an account is deleted."""
+    db["follows"].delete_many({"$or": [{"from": pid}, {"to": pid}]})
+    mine = [p["_id"] for p in db["posts"].find({"user": pid}, {"_id": 1})]
+    for name in ("likes", "comments"):
+        db[name].delete_many({"$or": [{"user": pid}, {"post": {"$in": mine}}]})
