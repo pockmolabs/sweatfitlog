@@ -279,6 +279,9 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
 .wm{font-style:italic;font-weight:800}
 .wm .fit{color:var(--fit)}
 .feedh{font-size:1rem;margin:4px 2px 10px}
+.ftabs{margin:4px 0 12px}.ftabs .chip.on{background:var(--accent-bg);color:var(--on-accent)}
+.sline{display:flex;gap:8px;align-items:center;margin-top:8px}.sline input,.sline>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.cmts{padding:0 14px 12px}#social .acard{cursor:default}
 .homehead .btn{padding:12px 6px;font-size:.85rem}
 .acard{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:12px;overflow:hidden;cursor:pointer}
 .ahead{display:flex;gap:10px;align-items:center;padding:12px 14px 4px}
@@ -455,7 +458,18 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
           <button class="btn secondary" id="hmShare" type="button" style="margin-top:6px">Share today</button>
         </div>
       </div>
-      <h2 class="feedh">Your activity</h2>
+      <div class="row2 ftabs">
+        <button class="chip on" id="ftMine" type="button">Your activity</button>
+        <button class="chip" id="ftSocial" type="button">Following</button>
+      </div>
+      <div id="social" hidden>
+        <div class="card">
+          <div class="hint" id="socMe"></div>
+          <form class="sline" id="socForm"><input id="socId" placeholder="Friend's profile ID" aria-label="Friend's profile ID" autocomplete="off" autocapitalize="off"><button class="btn small" type="submit">Follow</button></form>
+          <div id="socPeople"></div>
+        </div>
+        <div id="socFeed"></div>
+      </div>
       <div id="feed"></div>
       <div class="hint" id="feedEmpty"></div>
     </div>
@@ -553,7 +567,7 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
           <input id="trkNotes" maxlength="300" placeholder="How did it feel?">
         <label class="chk"><input type="checkbox" id="trkPost" checked> <span>Post to my feed</span></label>
         <label class="f" for="trkVis">Who can see the post</label>
-        <select id="trkVis"><option value="me">Only me</option><option value="link">Anyone with the link</option></select>
+        <select id="trkVis"><option value="me">Only me</option><option value="followers">My followers</option><option value="link">Anyone with the link</option></select>
           <div class="row2" style="margin-top:12px">
             <button class="btn secondary" id="trkResumeFromSave" type="button" style="margin-top:0">Resume</button>
             <button class="btn" id="trkConfirmSave" type="button" style="margin-top:0">Save route</button>
@@ -987,7 +1001,7 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
     <label class="f" for="pm_cap">Caption (optional)</label>
     <textarea id="pm_cap" rows="3" maxlength="500" placeholder="How was it?"></textarea>
     <label class="f" for="pm_vis">Who can see it</label>
-    <select id="pm_vis"><option value="me">Only me</option><option value="link">Anyone with the link</option></select>
+    <select id="pm_vis"><option value="me">Only me</option><option value="followers">My followers</option><option value="link">Anyone with the link</option></select>
     <div class="hint" id="pmHint"></div>
     <div class="err" id="pmMsg"></div>
     <div class="row2" style="margin-top:14px">
@@ -1234,7 +1248,7 @@ $("resetForm").onsubmit=function(ev){
 
 /* ---------- entering the app ---------- */
 function enter(p,unverified){
-  me=p;loggedIn=true;cacheProfile();load();loadRun();loadSess();loadActs();loadPosts();loadLiveTrack();
+  me=p;loggedIn=true;feedTab(false);cacheProfile();load();loadRun();loadSess();loadActs();loadPosts();loadLiveTrack();
   stats=null;try{stats=JSON.parse(localStorage.getItem(skey()+".stats")||"null");}catch(e){}
   updateUserUI();
   var tab="home";try{tab=localStorage.getItem(skey()+".tab")||"home";}catch(e){}
@@ -3526,7 +3540,7 @@ function actFromPost(p){
   return {id:p.ref,type:s.type||"walking",title:p.title,notes:"",date:p.date,start:s.start||p.created,end:s.start||p.created,seconds:s.seconds||0,
           distance_m:s.distance_m||0,avg_pace_sec_km:s.avg_pace_sec_km,avg_speed_kmh:s.avg_speed_kmh||0,calories:s.calories||0,elevation_gain_m:s.elevation_gain_m||0,location:s.location||"",preview:[]};
 }
-function visChip(p){return el("span","vis",p.visibility==="link"?"Shared by link":"Only me");}
+function visChip(p){return el("span","vis",p.visibility==="link"?"Shared by link":p.visibility==="followers"?"Followers":"Only me");}
 function addDeleteChip(wrap,fn){
   var b=el("button","chip","Delete");b.type="button";b.style.cssText="border-color:#d1453b;color:#d1453b";
   b.onclick=function(ev){
@@ -3633,6 +3647,84 @@ function renderHome(){
   $("feedEmpty").textContent=items.length?"":"Nothing here yet. Record a run, ride or walk, or finish today's workout, then post it.";
 }
 $("hmRecord").onclick=function(){goTab("track");};
+
+/* ---------- following: people, likes, comments ---------- */
+function sErr(e){if(e&&e.status===401){sessionExpired();return;}toast(e&&e.status?e.message:"Connect to the internet and try again.");}
+function sBtn(label,fn){var b=el("button","chip",label);b.type="button";b.onclick=fn;return b;}
+function sureBtn(label,fn){var b=sBtn(label,function(){if(b.textContent==="Tap again"){fn();return;}b.textContent="Tap again";setTimeout(function(){b.textContent=label;},3000);});return b;}
+function sCall(method,path,body){return api(method,path,body||{}).then(loadSocial).catch(sErr);}
+function personRow(u,buttons){var r=el("div","sline");r.appendChild(el("span","",u.name+" ("+u.id+")"));buttons.forEach(function(b){r.appendChild(b);});return r;}
+function group(box,title,list,buttons){
+  if(!list.length)return;
+  var d=el("details");d.appendChild(el("summary","",title+" ("+list.length+")"));
+  if(title==="Follow requests")d.open=true;
+  list.forEach(function(u){d.appendChild(personRow(u,buttons(u)));});box.appendChild(d);
+}
+function loadSocial(){
+  var pid=me.profile_id;
+  $("socMe").textContent="Your profile ID is "+pid+". Share it so friends can follow you.";
+  return Promise.all([api("GET","/api/follows"),api("GET","/api/blocks"),api("GET","/api/feed")]).then(function(r){
+    if(!me||me.profile_id!==pid)return;
+    var f=r[0],box=$("socPeople"),path=function(u){return "/api/follows/"+encodeURIComponent(u.id);};
+    var block=function(u){return sureBtn("Block",function(){sCall("POST","/api/blocks",{profile_id:u.id});});};
+    box.innerHTML="";
+    group(box,"Follow requests",f.requests,function(u){return [sBtn("Accept",function(){sCall("PUT",path(u));}),sBtn("Decline",function(){sCall("DELETE",path(u));})];});
+    group(box,"Followers",f.followers,function(u){return [sureBtn("Remove",function(){sCall("DELETE",path(u));}),block(u)];});
+    group(box,"Following",f.following,function(u){return [sureBtn("Unfollow",function(){sCall("DELETE",path(u),{direction:"following"});}),block(u)];});
+    group(box,"Blocked",r[1].blocked,function(u){return [sBtn("Unblock",function(){sCall("DELETE","/api/blocks/"+encodeURIComponent(u.id));})];});
+    var feed=$("socFeed");feed.innerHTML="";
+    r[2].items.forEach(function(it){feed.appendChild(socialCard(it));});
+    if(!r[2].items.length)feed.appendChild(el("div","hint","No posts yet. Follow a friend, or post an activity to your followers."));
+  }).catch(sErr);
+}
+function socialCard(it){
+  var c=el("div","acard"),h=el("div","ahead"),m=el("div","ameta"),mine=it.user===me.profile_id;
+  h.appendChild(el("div","av",initials(it.name)));m.appendChild(el("b","",it.name));m.appendChild(el("span","",fmtDate(it.date)));h.appendChild(m);c.appendChild(h);
+  c.appendChild(el("div","atitle",it.title));
+  if(it.caption)c.appendChild(el("div","acap",it.caption));
+  var st=el("div","astats");
+  if(it.distance_m)st.appendChild(statCell((it.distance_m/1000).toFixed(2)+" km","Distance"));
+  if(it.seconds)st.appendChild(statCell(fmtDur(it.seconds),"Time"));
+  if(st.firstChild)c.appendChild(st);
+  var base="/api/feed/"+encodeURIComponent(it.key),act=el("div","aact"),cm=el("div","cmts");cm.hidden=true;
+  var like=sBtn("",function(){
+    like.disabled=true;
+    api("PUT",base+"/like",{liked:!it.liked}).then(function(){it.liked=!it.liked;it.likes+=it.liked?1:-1;label();}).catch(sErr).then(function(){like.disabled=false;});
+  });
+  var talk=sBtn("",function(){cm.hidden=!cm.hidden;if(!cm.hidden)comments();});
+  function label(){like.textContent=(it.liked?"\u2665 Liked ":"\u2661 Like ")+it.likes;like.setAttribute("aria-pressed",it.liked);talk.textContent="Comments "+it.comments;}
+  function report(comment){return sureBtn("Report",function(){api("POST","/api/reports",{post:it.key,comment:comment}).then(function(){toast("Report sent.");}).catch(sErr);});}
+  function comments(){
+    api("GET",base+"/comments").then(function(res){
+      cm.innerHTML="";it.comments=res.comments.length;label();
+      res.comments.forEach(function(x){
+        var r=el("div","sline"),t=el("span");t.appendChild(el("b","",x.name+" "));t.appendChild(document.createTextNode(x.text));r.appendChild(t);
+        if(x.mine||mine)r.appendChild(sureBtn("Delete",function(){api("DELETE",base+"/comments/"+x.id,{}).then(comments).catch(sErr);}));
+        if(!x.mine)r.appendChild(report(x.id));
+        cm.appendChild(r);
+      });
+      var f=el("form","sline"),i=el("input"),b=el("button","btn small","Send");i.maxLength=300;i.placeholder="Add a comment";i.setAttribute("aria-label","Add a comment");
+      f.appendChild(i);f.appendChild(b);
+      f.onsubmit=function(ev){ev.preventDefault();if(!i.value.trim())return;b.disabled=true;api("POST",base+"/comments",{text:i.value}).then(comments).catch(function(e){b.disabled=false;sErr(e);});};
+      cm.appendChild(f);
+    }).catch(sErr);
+  }
+  label();act.appendChild(like);act.appendChild(talk);
+  if(!mine)act.appendChild(report());
+  c.appendChild(act);c.appendChild(cm);return c;
+}
+function feedTab(social){
+  $("social").hidden=!social;$("feed").hidden=social;$("feedEmpty").hidden=social;
+  $("ftSocial").classList.toggle("on",social);$("ftMine").classList.toggle("on",!social);
+  $("socPeople").innerHTML="";$("socFeed").innerHTML="";
+  if(social)loadSocial();
+}
+$("ftMine").onclick=function(){feedTab(false);};
+$("ftSocial").onclick=function(){feedTab(true);};
+$("socForm").onsubmit=function(ev){
+  ev.preventDefault();var id=$("socId").value.trim();if(!id)return;
+  api("POST","/api/follows",{profile_id:id}).then(function(){$("socId").value="";toast("Request sent if that ID exists. They need to accept it.");}).catch(sErr);
+};
 $("hmShare").onclick=function(){setShareMode("day");shareImage(false);};
 
 function updateRmPost(a){

@@ -81,11 +81,11 @@ def register(app, db, current_user, utcnow, hit):
 
     @route("/api/feed", "GET")
     def feed(pid):
-        ids = [f["to"] for f in follows.find({"from": pid, "accepted": True})]
+        ids = [f["to"] for f in follows.find({"from": pid, "accepted": True})] + [pid]  # own posts too, to see replies
         out = []
         for p in posts.find({"user": {"$in": ids}, "visibility": {"$in": VISIBLE}}).sort("created", -1).limit(50):
             s = p.get("snapshot", {})  # no route or location in the feed
-            out.append({"key": p["_id"], "user": p["user"], "name": first_name(p["user"]), "title": p["title"], "date": p["date"],
+            out.append({"key": p["_id"], "user": p["user"], "name": first_name(p["user"]), "title": p["title"], "date": p["date"], "caption": p.get("caption", ""),
                         "distance_m": s.get("distance_m"), "seconds": s.get("seconds"),
                         "likes": likes.count_documents({"post": p["_id"]}),
                         "liked": bool(likes.find_one({"_id": f"{p['_id']}|{pid}"})),
@@ -119,6 +119,17 @@ def register(app, db, current_user, utcnow, hit):
         if hit(f"comment:{pid}", 3600) > 60:
             return {"error": "Too many comments. Please try again later."}, 429
         comments.insert_one({"post": key, "user": pid, "text": text, "created": utcnow()})
+        return {"ok": True}
+
+    @route("/api/feed/<key>/comments/<cid>", "DELETE")
+    def delete_comment(pid, key, cid):
+        p = visible_post(pid, key)
+        if not p or not ObjectId.is_valid(cid):
+            return {"error": "Comment not found."}, 404
+        query = {"_id": ObjectId(cid), "post": key}
+        if p["user"] != pid:  # the post owner may delete any comment on it
+            query["user"] = pid
+        comments.delete_one(query)
         return {"ok": True}
 
     @route("/api/blocks", "GET")
