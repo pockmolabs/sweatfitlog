@@ -1408,7 +1408,7 @@ function doLogout(){
   api("POST","/api/logout",{}).then(function(){
     try{localStorage.removeItem(LASTKEY);}catch(e){}
     me=null;showAuth();selectTab(true);
-  }).catch(function(){toast("You need an internet connection to log out.");});
+  }).catch(function(e){toast(e&&e.status?"Log out failed: "+e.message:"Could not reach the SweatFitLog server. Wait a minute and try again.");});
 }
 
 /* ---------- workout sync (MongoDB via the API) ---------- */
