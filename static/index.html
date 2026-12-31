@@ -1586,6 +1586,14 @@ function handleBack(atRoot,rearm){
 }
 window.addEventListener("online",function(){flush().then(pull).then(loadStats);if(section==="track"&&!liveMap)initLiveMap();});
 window.addEventListener("offline",setStatus);
+/* Phones do not always fire "online", so also retry on returning to the app and every minute */
+function retrySync(){
+  if(!loggedIn||document.hidden||!(acts.queue.length||posts.queue.length||sess.queue.length||state.pending.length))return;
+  var n=posts.queue.length;
+  flush().then(function(){if(posts.queue.length!==n)refreshView();});
+}
+document.addEventListener("visibilitychange",retrySync);
+setInterval(retrySync,60000);
 
 
 /* ---------- dashboard ---------- */
@@ -3416,14 +3424,15 @@ function postUrl(p){return p&&p.token?location.origin+"/p/"+p.token:"";}
 function flushPosts(){
   if(!loggedIn||flushingP||!navigator.onLine||!posts.queue.length)return Promise.resolve();
   flushingP=true;
+  var i=0;      // posts whose activity is not on the server yet are skipped, so they never block the rest
   function next(){
-    if(!posts.queue.length){flushingP=false;savePosts();return Promise.resolve();}
-    var q=posts.queue[0];
+    if(i>=posts.queue.length){flushingP=false;savePosts();return Promise.resolve();}
+    var q=posts.queue[i];
     return api("POST","/api/posts",q).then(function(res){
       dequeue(posts.queue,q);if(res&&res.post)upsertPost(res.post);savePosts();return next();
     },function(e){
       if(e&&e.status===409){dequeue(posts.queue,q);if(e.data&&e.data.post)upsertPost(e.data.post);savePosts();return next();}
-      if(e&&e.status===404){flushingP=false;savePosts();return Promise.resolve();}      // the activity has not reached the server yet: try again later
+      if(e&&e.status===404){i++;return next();}      // the activity has not reached the server yet: try again later
       if(e&&e.status===400){dequeue(posts.queue,q);savePosts();toast(e.message||"That post could not be saved.");return next();}
       throw e;
     });
