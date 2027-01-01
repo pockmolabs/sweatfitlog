@@ -1241,7 +1241,7 @@ def delete_activity(aid):
 
 
 # ---------------- posts (feed) and public share pages ----------------
-VISIBILITY = {"me", "link", "followers"}
+VISIBILITY = {"me", "followers"}
 MAX_POSTS = 1000
 
 
@@ -1270,8 +1270,6 @@ def trim_route(points, meters=200.0, limit=40):
     return [[round(a, 5), round(b, 5)] for a, b in downsample_points(kept, limit)]
 
 
-def new_token():
-    return secrets.token_urlsafe(12)
 
 
 def activity_snapshot(g):
@@ -1321,6 +1319,7 @@ def create_post():
         return {"error": "bad id"}, 400
     kind = data.get("kind")
     vis = data.get("visibility", "me")
+    vis = "followers" if vis == "link" else vis      # queued by an older app version
     if kind not in ("activity", "daily", "session") or vis not in VISIBILITY:
         return {"error": "bad post"}, 400
     title = str(data.get("title") or "").strip()[:80]
@@ -1360,7 +1359,7 @@ def create_post():
         return {"error": "Already posted.", "post": post_public(existing)}, 409
     now = utcnow()
     doc = {"_id": f"{pid}:{post_id}", "user": pid, "id": post_id, "kind": kind, "ref": ref, "date": day, "title": title,
-           "caption": caption, "visibility": vis, "token": new_token() if vis == "link" else None,
+           "caption": caption, "visibility": vis, "token": None,
            "snapshot": snap, "route": route, "created": now, "updated": now}
     try:
         posts.insert_one(doc)
@@ -1398,13 +1397,11 @@ def update_post(post_id):
     if "caption" in data:
         upd["caption"] = str(data["caption"] or "").strip()[:500]
     if "visibility" in data:
+        if data["visibility"] == "link":          # an older app version
+            data["visibility"] = "followers"
         if data["visibility"] not in VISIBILITY:
             return {"error": "bad visibility"}, 400
         upd["visibility"] = data["visibility"]
-        if data["visibility"] == "link" and not p.get("token"):
-            upd["token"] = new_token()
-        if data["visibility"] == "me":
-            upd["token"] = None  # old links stop working
     posts.update_one({"_id": p["_id"]}, {"$set": upd})
     return {"post": post_public(posts.find_one({"_id": p["_id"]}))}
 
@@ -1513,68 +1510,6 @@ TYPE_LABEL = {
 }
 
 
-def render_public(p, first):
-    snap = p["snapshot"]
-    cells = []
-    if p["kind"] == "activity":
-        km = snap["distance_m"] / 1000
-        cells = [("Distance", f"{km:.2f} km"), ("Time", _dur(snap["seconds"]))]
-        cells.append(("Avg speed", f"{snap.get('avg_speed_kmh', 0):.1f} km/h") if snap["type"] in SPEED_TYPES
-                     else ("Pace", f"{_pace(snap.get('avg_pace_sec_km'))} /km"))
-        kind_label = TYPE_LABEL.get(snap["type"], "Activity")
-        if not snap["distance_m"]:  # indoor sports have no distance or pace
-            cells = [("Time", _dur(snap["seconds"]))]
-    elif p["kind"] == "session":
-        cells = [("Time", _dur(snap["seconds"]))]
-        kind_label = "Workout"
-    else:
-        kind_label = "Daily activity"
-        if snap.get("exercises"):
-            cells.append(("Exercises", str(snap["exercises"])))
-        if snap.get("timed_seconds"):
-            cells.append(("Active time", _dur(snap["timed_seconds"])))
-        for t, v in snap.get("gps", {}).items():
-            cells.append((TYPE_LABEL.get(t, t), f"{v['distance_m'] / 1000:.1f} km" if v["distance_m"] else _dur(v["seconds"])))
-    stats = "".join(f'<div class="c"><b>{escape(v)}</b><span>{escape(k)}</span></div>' for k, v in cells[:4])
-    title, caption = escape(p["title"]), escape(p.get("caption", ""))
-    svg = route_svg(p.get("route") or [])
-    cap_html = f'<p class="cap">{caption}</p>' if caption else ""
-    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<title>{title} - SweatFitLog</title>
-<meta property="og:title" content="{title}"><meta property="og:description" content="{escape(first)}'s {escape(kind_label.lower())} on SweatFitLog">
-<style>body{{margin:0;background:#f6f7f9;color:#1d2530;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}}
-.top{{background:#1f6feb;color:#fff;padding:14px 16px;font-weight:800;letter-spacing:.02em}}
-.card{{max-width:520px;margin:16px auto;background:#fff;border:1px solid #e1e5ea;border-radius:14px;padding:16px}}
-.who{{color:#6b7685;font-size:.85rem}}h1{{font-size:1.4rem;margin:6px 0 4px}}.cap{{margin:8px 0;white-space:pre-wrap}}
-.stats{{display:flex;gap:8px;margin:14px 0}}.c{{flex:1;text-align:center;background:#f6f7f9;border-radius:10px;padding:10px 4px}}
-.c b{{display:block;font-size:1.15rem}}.c span{{font-size:.72rem;color:#6b7685}}
-.cta{{display:block;text-align:center;background:#1f6feb;color:#fff;text-decoration:none;font-weight:700;border-radius:12px;padding:13px;margin-top:14px}}
-.note{{text-align:center;color:#6b7685;font-size:.72rem;margin:10px 0 24px}}</style></head><body>
-<div class="top">SweatFitLog</div>
-<div class="card"><div class="who">{escape(first)} &middot; {escape(kind_label)} &middot; {escape(p['date'])}</div>
-<h1>{title}</h1>{cap_html}{svg}<div class="stats">{stats}</div>
-<a class="cta" href="/">Track your own workouts on SweatFitLog</a></div>
-<div class="note">Route start and end are hidden for privacy.</div></body></html>"""
-
-
-@app.get("/p/<token>")
-def public_post(token):
-    def not_found():
-        return Response("<h1>Not found</h1><p>This post is private or no longer exists.</p>", status=404, mimetype="text/html")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{8,40}", token):
-        return not_found()
-    p = posts.find_one({"token": token, "visibility": "link"})
-    if not p:
-        return not_found()
-    owner = users.find_one({"profile_id": p["user"]}, {"name": 1})
-    first = (owner.get("name", "").split() or ["An athlete"])[0] if owner else "An athlete"
-    resp = Response(render_public(p, first), mimetype="text/html")
-    resp.headers["X-Robots-Tag"] = "noindex"
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
 # ---------------- public privacy policy (linked from app store listings) ----------------
 def support_email():
     return os.environ.get("SUPPORT_EMAIL", "").strip() or "pockmolabs@gmail.com"
@@ -1595,7 +1530,7 @@ PRIVACY_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <h2>What we collect</h2><p>Your name, email, mobile number, date of birth, gender, height, weight, goal weight, goal, diet, activity level and notes. Your workout ticks and workout days, exercise timings, GPS routes you choose to track (with distance and time), posts you create, weight and body measurements, and the date you last opened the app. On Android, with your permission, the phone step sensor counts steps during walks and runs. Otherwise steps are estimated. Calories are estimates.</p>
 <h2>Why</h2><p>To run your account, record your workouts and show your progress. We do not sell your data or use it for advertising.</p>
 <h2>Location</h2><p>Your location is used only while you record a walk, run or ride. On Android, recording can continue with the screen off and shows a notification while it does.</p>
-<h2>Sharing and third parties</h2><p>Data is stored in the database and hosting services used to run the app. When a map is shown, it is loaded from OpenFreeMap, which receives your IP address and the area you view. To name the place where an activity or exercise starts, your coordinates are sent to OpenStreetMap (Nominatim). A post is private unless you choose to share it by link. Anyone with that link can see your first name, the title, caption and summary; the first and last 200 m of the route are hidden.</p>
+<h2>Sharing and third parties</h2><p>Data is stored in the database and hosting services used to run the app. When a map is shown, it is loaded from OpenFreeMap, which receives your IP address and the area you view. To name the place where an activity or exercise starts, your coordinates are sent to OpenStreetMap (Nominatim). A post is private (Only me) unless you choose My followers. Followers you accept can see your first name, the title, caption, distance and time, and can like and comment. Other signed-in users can find your name by searching your name, mobile number or profile ID; your mobile number is not shown.</p>
 <h2>Security</h2><p>Passwords are stored as hashes, never as plain text.</p>
 <h2>Retention, download and deletion</h2><p>We keep your data while your account exists. In Profile you can download your data (CSV) or delete your account and its data. You can also email us to ask for access, correction or deletion.</p>
 <h2>Not medical advice</h2><p>SweatFitLog is a general fitness tracker. Talk to a doctor before starting an exercise or weight loss plan.</p>

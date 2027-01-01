@@ -8,7 +8,7 @@ from flask import request
 def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, sports=()):
     follows, posts, users = db["follows"], db["posts"], db["users"]
     likes, comments = db["likes"], db["comments"]
-    VISIBLE = ["followers", "link"]
+    VISIBLE = ["followers"]
     blocks, reports = db["blocks"], db["reports"]
 
     def blocked(pid):
@@ -47,6 +47,8 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
                                ("blocks", "by"), ("blocks", "user"), ("challenges", "user"),
                                ("exercise_sessions", "user")):
                 db[name].create_index(keys)
+            # "Anyone with the link" was removed: those posts stay visible to followers only
+            posts.update_many({"visibility": "link"}, {"$set": {"visibility": "followers", "token": None}})
             ready.append(True)
         except Exception:      # database briefly unavailable: try again on the next request
             app.logger.warning("social indexes not created yet")

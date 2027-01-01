@@ -589,7 +589,7 @@ html,body{overscroll-behavior-y:contain}
           <input id="trkNotes" maxlength="300" placeholder="How did it feel?">
         <label class="chk"><input type="checkbox" id="trkPost" checked> <span>Post to my feed</span></label>
         <label class="f" for="trkVis">Who can see the post</label>
-        <select id="trkVis"><option value="me">Only me</option><option value="followers">My followers</option><option value="link">Anyone with the link</option></select>
+        <select id="trkVis"><option value="me">Only me</option><option value="followers">My followers</option></select>
           <div class="row2" style="margin-top:12px">
             <button class="btn secondary" id="trkResumeFromSave" type="button" style="margin-top:0">Resume</button>
             <button class="btn" id="trkConfirmSave" type="button" style="margin-top:0">Save route</button>
@@ -943,7 +943,7 @@ html,body{overscroll-behavior-y:contain}
       <p><b>Why.</b> To run your account, show your progress and keep your streak. We do not sell your data or use it for advertising.</p>
       <p><b>Where.</b> In the database used by this app. Passwords are stored as hashes, never as plain text. The app does not collect photos.</p>
       <p><b>Your choices.</b> You can download your data (CSV) or delete your account and all of its data at any time in Profile.</p>
-      <p><b>Posts and sharing.</b> A post is private (&quot;Only me&quot;) unless you choose &quot;Anyone with the link&quot;. Anyone who has that link can see the post without an account. The shared page shows your first name, the title, caption and a summary, and hides the first and last 200 m of the route. You can turn a link off or delete the post at any time.</p>
+      <p><b>Posts and sharing.</b> A post is private (&quot;Only me&quot;) unless you choose My followers. Followers you accept can see your first name, the title, caption, distance and time, and can like and comment. Other signed-in users can find your name by searching your name, mobile number or profile ID; your mobile number is not shown.</p>
       <p><b>Maps and location.</b> GPS tracking checks your phone's location when you open the app and while you record an activity. When a map is shown, it is loaded from OpenFreeMap, which receives your IP address and the area you view. Location names come from OpenStreetMap (Nominatim), which receives the coordinates.</p>
       <p><b>Not medical advice.</b> SweatFitLog is a general fitness tracker. Talk to a doctor before starting an exercise or weight loss plan, especially if you have a health condition.</p>
       <p><b>Age.</b> SweatFitLog is for people aged 18 and above.</p>
@@ -1026,7 +1026,7 @@ html,body{overscroll-behavior-y:contain}
     <label class="f" for="pm_cap">Caption (optional)</label>
     <textarea id="pm_cap" rows="3" maxlength="500" placeholder="How was it?"></textarea>
     <label class="f" for="pm_vis">Who can see it</label>
-    <select id="pm_vis"><option value="me">Only me</option><option value="followers">My followers</option><option value="link">Anyone with the link</option></select>
+    <select id="pm_vis"><option value="me">Only me</option><option value="followers">My followers</option></select>
     <div class="hint" id="pmHint"></div>
     <div class="err" id="pmMsg"></div>
     <div class="row2" style="margin-top:14px">
@@ -1273,7 +1273,7 @@ $("resetForm").onsubmit=function(ev){
 
 /* ---------- entering the app ---------- */
 function enter(p,unverified){
-  me=p;loggedIn=true;feedTab(false);cacheProfile();load();loadRun();loadSess();loadActs();loadPosts();loadLiveTrack();
+  me=p;loggedIn=true;feedTab(false);cacheProfile();load();loadRun();loadSess();loadActs();loadPosts();loadLiveTrack();$("trkVis").value=lastVis();
   stats=null;try{stats=JSON.parse(localStorage.getItem(skey()+".stats")||"null");}catch(e){}
   updateUserUI();
   var tab="home";try{tab=localStorage.getItem(skey()+".tab")||"home";}catch(e){}
@@ -2251,8 +2251,8 @@ function sessLine(x,showName){
   ln.appendChild(t);
   var p=postFor("session",x.id),b=document.createElement("button");b.type="button";b.className="link spost";
   if(p){
-    b.textContent=p.visibility==="link"?"Share":"Posted";
-    b.onclick=function(ev){ev.stopPropagation();if(p.visibility==="link")sharePost(p);else openPostComposer({post:p,kind:"session"});};
+    b.textContent="Posted";
+    b.onclick=function(ev){ev.stopPropagation();openPostComposer({post:p,kind:"session"});};
   }else if(queuedFor("session",x.id)){b.textContent="Posting...";b.disabled=true;}
   else{
     b.textContent="Post";
@@ -3101,7 +3101,7 @@ function confirmSaveGps(){
   var full=Object.assign({},summary,{points:downsamplePts(gpsTrack.points,3500)});   // keeps the upload small
   actsCache[summary.id]=full;
   acts.list.unshift(summary);acts.queue.push(full);saveActs();
-  if($("trkPost").checked){posts.queue.push({id:newId(),kind:"activity",ref:summary.id,visibility:$("trkVis").value,title:summary.title,caption:summary.notes});savePosts();}
+  if($("trkPost").checked){rememberVis($("trkVis").value);posts.queue.push({id:newId(),kind:"activity",ref:summary.id,visibility:$("trkVis").value,title:summary.title,caption:summary.notes});savePosts();}
   gpsTrack=null;saveLiveTrack();stopGpsWatch();$("trkSaveBox").hidden=true;
   if(isFoot(summary.type)&&sec>=60)syncPlanWalk(summary.date);
   syncLiveMapPath();updateTrackControls();renderTrackHistory();renderDashGps();
@@ -3452,7 +3452,6 @@ function sortPosts(){posts.list.sort(function(a,b){return a.created<b.created?1:
 function upsertPost(p){posts.list=posts.list.filter(function(x){return x.id!==p.id;});posts.list.push(p);sortPosts();}
 function postFor(kind,ref){for(var i=0;i<posts.list.length;i++){var p=posts.list[i];if(p.kind===kind&&p.ref===ref)return p;}return null;}
 function queuedFor(kind,ref){return posts.queue.some(function(q){return q.kind===kind&&q.ref===ref;});}
-function postUrl(p){return p&&p.token?location.origin+"/p/"+p.token:"";}
 function flushPosts(){
   if(!loggedIn||flushingP||!navigator.onLine||!posts.queue.length)return Promise.resolve();
   flushingP=true;
@@ -3501,9 +3500,16 @@ function dailySummary(date){
   if(d.km)parts.push(r1(d.km).toFixed(1)+" km outdoors");
   return parts.join(" \u00B7 ")||"Nothing logged yet today";
 }
+/* "Who can see it" starts with the choice used on the previous post */
+function lastVis(){
+  var v=null;try{v=localStorage.getItem(skey()+".vis");}catch(e){}
+  if(!v){var p=posts.list.filter(function(x){return x.kind!=="badge";})[0];v=p&&p.visibility;}
+  return v==="link"?"followers":v||"me";
+}
+function rememberVis(v){try{localStorage.setItem(skey()+".vis",v);}catch(e){}$("trkVis").value=v;}
 function updateVisHint(){
-  $("pmHint").textContent=$("pm_vis").value==="link"
-    ?"Anyone with the link can see this post, even without an account. That page hides the first and last 200 m of your route. You can switch the link off at any time."
+  $("pmHint").textContent=$("pm_vis").value==="followers"
+    ?"People whose follow request you accepted can see this post, like it and comment."
     :"Only you can see this post. Nobody else can open it.";
 }
 function openPostComposer(ctx){
@@ -3514,7 +3520,7 @@ function openPostComposer(ctx){
   $("pmDelete").hidden=!edit;
   $("pm_title").value=edit?ctx.post.title:(ctx.title||"");
   $("pm_cap").value=edit?(ctx.post.caption||""):(ctx.caption||"");
-  $("pm_vis").value=edit?ctx.post.visibility:"me";
+  $("pm_vis").value=edit?ctx.post.visibility:lastVis();
   $("pmSummary").textContent=ctx.summary||"";
   updateVisHint();
   $("postModal").hidden=false;pushNav("post");
@@ -3527,6 +3533,7 @@ $("pmSave").onclick=function(){
   var c=pmCtx;if(!c)return;
   setMsg("pmMsg","");
   var title=val("pm_title"),cap=val("pm_cap"),vis=$("pm_vis").value,btn=this;
+  rememberVis(vis);
   if(c.post){
     if(!title){setMsg("pmMsg","Add a title.");return;}
     btn.disabled=true;
@@ -3581,7 +3588,7 @@ function actFromPost(p){
   return {id:p.ref,type:s.type||"walking",title:p.title,notes:"",date:p.date,start:s.start||p.created,end:s.start||p.created,seconds:s.seconds||0,
           distance_m:s.distance_m||0,avg_pace_sec_km:s.avg_pace_sec_km,avg_speed_kmh:s.avg_speed_kmh||0,calories:s.calories||0,elevation_gain_m:s.elevation_gain_m||0,location:s.location||"",preview:[]};
 }
-function visChip(p){return el("span","vis",p.visibility==="link"?"Shared by link":p.visibility==="followers"?"Followers":"Only me");}
+function visChip(p){return el("span","vis",p.visibility==="followers"?"Followers":"Only me");}
 function addDeleteChip(wrap,fn){
   var b=el("button","chip","Delete");b.type="button";b.style.cssText="border-color:#d1453b;color:#d1453b";
   b.onclick=function(ev){
