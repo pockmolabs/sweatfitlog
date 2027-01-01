@@ -254,8 +254,8 @@ a.btn{text-align:center;text-decoration:none}
 .gbtn.go{background:#3fb950;color:#01091a}
 .gbtn.dk{background:#2a2f37;display:none}
 .gctl.paused .gbtn.dk{display:block}
-#trkPause::before{content:"\275A\275A\00a0";font-size:.8em;letter-spacing:-2px;margin-right:4px}
-.gctl.paused #trkPause::before{content:"\25B6\00a0";letter-spacing:0;margin-right:0}
+#trkPause::before{content:"";display:inline-block;box-sizing:border-box;width:13px;height:14px;border-left:4px solid currentColor;border-right:4px solid currentColor;margin-right:8px;vertical-align:-1px}
+.gctl.paused #trkPause::before{width:0;border-top:7px solid transparent;border-bottom:7px solid transparent;border-left:12px solid currentColor;border-right:0}
 .glink{display:block;margin:10px auto 0;background:none;border:none;color:#9aa4b2;font:inherit;font-size:.85rem;cursor:pointer;text-decoration:underline}
 #gpsArea .gpspill{background:#0b0d10;border-color:#2a323d;color:#e8ecf1}
 #gpsArea.saving .gcard,#gpsArea.saving .gside{display:none}
@@ -594,6 +594,7 @@ html,body{overscroll-behavior-y:contain}
             <button class="btn secondary" id="trkResumeFromSave" type="button" style="margin-top:0">Resume</button>
             <button class="btn" id="trkConfirmSave" type="button" style="margin-top:0">Save route</button>
           </div>
+          <div style="text-align:center"><button class="glink" id="trkDiscardSave" type="button">Discard activity</button></div>
         </div>
             </div>
           </div>
@@ -3321,6 +3322,7 @@ $("trkFinish").onclick=openSaveGps;
 $("trkDiscard").onclick=function(){
   askDialog({title:"Discard this activity?",text:"Your recorded distance, time and route will be deleted and can't be brought back.",ok:"Discard",danger:true,cancel:"Keep it",onOk:discardGps});
 };
+$("trkDiscardSave").onclick=function(){$("trkDiscard").onclick();};   // same confirmation
 $("trkResumeFromSave").onclick=function(){$("trkSaveBox").hidden=true;togglePauseGps();};
 $("trkConfirmSave").onclick=confirmSaveGps;
 $("gpsBarOpen").onclick=$("gpsBarMap").onclick=function(){goTab("track");};
