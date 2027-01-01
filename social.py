@@ -72,6 +72,33 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None):
                                {"$setOnInsert": {"from": pid, "to": other, "accepted": False}}, upsert=True)
         return {"ok": True}
 
+    TIERS = {"Bronze": 7, "Silver": 21, "Gold": 50}   # different days with a timed session
+
+    def exercise_days(pid):
+        days = {}
+        for s in db["exercise_sessions"].find({"user": pid}, {"name": 1, "date": 1}):
+            days.setdefault(s["name"], set()).add(s["date"])
+        return {name: len(d) for name, d in days.items()}
+
+    @route("/api/challenges", "GET")
+    def challenges(pid):
+        posted = {p["ref"]: p["id"] for p in posts.find({"user": pid, "kind": "badge"})}
+        return {"tiers": TIERS, "days": exercise_days(pid), "posted": posted}
+
+    @route("/api/challenges/post", "POST")
+    def post_badge(pid):
+        name, tier = str(body().get("name") or ""), str(body().get("tier") or "")
+        if tier not in TIERS or exercise_days(pid).get(name, 0) < TIERS[tier]:
+            return {"error": "Badge not earned yet."}, 400
+        ref = f"{name}|{tier}"
+        if not posts.find_one({"user": pid, "kind": "badge", "ref": ref}):
+            new_id, now = "bdg-" + str(ObjectId()), utcnow()
+            posts.insert_one({"_id": f"{pid}:{new_id}", "user": pid, "id": new_id, "kind": "badge", "ref": ref,
+                              "date": now.date().isoformat(), "title": f"\U0001F3C5 {tier} badge: {name}",
+                              "caption": f"Completed on {TIERS[tier]} different days.", "visibility": "followers",
+                              "token": None, "snapshot": {}, "route": [], "created": now, "updated": now})
+        return {"ok": True}
+
     @route("/api/people", "GET")
     def search(pid):
         """Name (partial), or an exact mobile number or profile ID. Never returns those private fields."""

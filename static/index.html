@@ -452,6 +452,10 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
         <div class="hint" id="socMe"></div>
         <div id="socPeople"></div>
       </div>
+      <details class="card" id="chBox"><summary><b>Challenges and badges</b></summary>
+        <div class="hint">Time an exercise on 7, 21 or 50 different days to earn Bronze, Silver or Gold.</div>
+        <div id="chList"></div>
+      </details>
       <h2 class="feedh">Followers and following posts</h2>
       <div id="socFeed"></div>
     </div>
@@ -3654,6 +3658,7 @@ function renderHome(){
   if(stats){["M","T","W","T","F","S","S"].forEach(function(l,i){dots.appendChild(el("div","dot"+(stats.week.days[i]?" on":""),l));});}
   var items=[],postedActs={};
   posts.list.forEach(function(p){
+    if(p.kind==="badge")return;      // shown on the Social tab
     if(p.kind==="activity"){postedActs[p.ref]=true;var a=acts.list.filter(function(x){return x.id===p.ref;})[0]||actFromPost(p);items.push({ts:p.created,post:p,act:a});}
     else items.push({ts:p.created,post:p});
   });
@@ -3680,7 +3685,7 @@ function group(box,title,list,buttons){
 function loadSocial(){
   var pid=me.profile_id;
   $("socMe").textContent="Your profile ID: "+pid;
-  search();
+  search();loadChallenges();
   return Promise.all([api("GET","/api/follows"),api("GET","/api/blocks"),api("GET","/api/feed")]).then(function(r){
     if(!me||me.profile_id!==pid)return;
     var f=r[0],box=$("socPeople"),path=function(u){return "/api/follows/"+encodeURIComponent(u.id);};
@@ -3731,8 +3736,37 @@ function socialCard(it){
   if(!mine)act.appendChild(report());
   c.appendChild(act);c.appendChild(cm);return c;
 }
+/* ---------- challenges and badges ---------- */
+function badgeCard(name,tier,days){
+  var cv=document.createElement("canvas");cv.width=cv.height=1080;
+  var c=cv.getContext("2d");c.fillStyle="#0d1117";c.fillRect(0,0,1080,1080);
+  c.fillStyle={Bronze:"#cd7f32",Silver:"#c0c8d0",Gold:"#ffd24a"}[tier];c.beginPath();c.arc(540,390,220,0,7);c.fill();
+  c.textAlign="center";c.fillStyle="#0d1117";c.font="bold 180px sans-serif";c.fillText("\u2605",540,450);
+  c.fillStyle="#fff";c.font="bold 72px sans-serif";c.fillText(tier+" badge",540,730);
+  c.font="52px sans-serif";c.fillText(name,540,815,960);
+  c.fillStyle="#3fb950";c.font="40px sans-serif";c.fillText(me.name+" \u00b7 "+days+" days",540,900,960);
+  c.fillText("SweatFitLog",540,1010);return cv;
+}
+function loadChallenges(){
+  return api("GET","/api/challenges").then(function(r){
+    var box=$("chList");box.innerHTML="";
+    allExercises().forEach(function(e){
+      var name=e[0],n=r.days[name]||0,tiers=Object.keys(r.tiers).sort(function(a,b){return r.tiers[a]-r.tiers[b];});
+      var next=tiers.filter(function(t){return n<r.tiers[t];})[0];
+      var row=el("div","sline");row.appendChild(el("span","",name+": "+(next?n+"/"+r.tiers[next]+" days to "+next:n+" days, all earned")));box.appendChild(row);
+      tiers.filter(function(t){return n>=r.tiers[t];}).forEach(function(t){
+        var b=el("div","sline"),id=r.posted[name+"|"+t];b.appendChild(el("span","","\uD83C\uDFC5 "+t));
+        var img=function(download){shareCanvas(badgeCard(name,t,r.tiers[t]),"sweatfitlog-badge-"+t.toLowerCase()+".jpg","My "+t+" badge",download);};
+        b.appendChild(id?sureBtn("Remove post",function(){sCall("DELETE","/api/posts/"+id);}):sBtn("Post",function(){sCall("POST","/api/challenges/post",{name:name,tier:t});}));
+        b.appendChild(sBtn("Download",function(){img(true);}));b.appendChild(sBtn("Share",function(){img(false);}));
+        box.appendChild(b);
+      });
+    });
+  }).catch(sErr);
+}
+
 var reqs=[];
-function feedTab(){reqs=[];["socPeople","socFeed","socFound"].forEach(function(i){$(i).innerHTML="";});$("socId").value="";}
+function feedTab(){reqs=[];["socPeople","socFeed","socFound","chList"].forEach(function(i){$(i).innerHTML="";});$("socId").value="";}
 function search(){
   var q=$("socId").value.trim();
   return api("GET","/api/people?q="+encodeURIComponent(q)).then(function(r){
