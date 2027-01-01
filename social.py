@@ -37,6 +37,26 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
         ok = follows.find_one({"_id": f"{pid}>{p['user']}", "accepted": True})
         return p if ok and p["visibility"] in VISIBLE else None
 
+    ready = []
+
+    def ensure_social_indexes():
+        if ready:
+            return
+        try:
+            for name, keys in (("follows", "from"), ("follows", "to"), ("likes", "post"), ("comments", "post"),
+                               ("blocks", "by"), ("blocks", "user"), ("challenges", "user"),
+                               ("exercise_sessions", "user")):
+                db[name].create_index(keys)
+            ready.append(True)
+        except Exception:      # database briefly unavailable: try again on the next request
+            app.logger.warning("social indexes not created yet")
+
+    def names(ids):
+        """First names for many users with one query."""
+        found = {u["profile_id"]: (u.get("name", "").split() or ["An athlete"])[0]
+                 for u in users.find({"profile_id": {"$in": list(set(ids))}}, {"profile_id": 1, "name": 1})}
+        return {i: found.get(i, "An athlete") for i in ids}
+
     def route(rule, method):
         def wrap(fn):
             def view(**kw):
@@ -46,6 +66,7 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
                 # JSON only, so other websites cannot post with the user's cookie
                 if method != "GET" and not request.is_json:
                     return {"error": "JSON body required"}, 400
+                ensure_social_indexes()
                 return fn(pid, **kw)
             app.add_url_rule(rule, f"social_{fn.__name__}", view, methods=[method])
             return fn
@@ -53,11 +74,13 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
 
     @route("/api/follows", "GET")
     def list_follows(pid):
-        def rows(query, other):
-            return [{"id": f[other], "name": first_name(f[other])} for f in follows.find(query).limit(500)]
-        return {"requests": rows({"to": pid, "accepted": False}, "from"),
-                "followers": rows({"to": pid, "accepted": True}, "from"),
-                "following": rows({"from": pid, "accepted": True}, "to")}
+        found = list(follows.find({"$or": [{"to": pid}, {"from": pid}]}).limit(1000))
+        who = names([f["to"] if f["from"] == pid else f["from"] for f in found])
+
+        def rows(mine, other, accepted):
+            return [{"id": f[other], "name": who[f[other]]} for f in found if f[mine] == pid and f["accepted"] == accepted]
+        return {"requests": rows("to", "from", False), "followers": rows("to", "from", True),
+                "following": rows("from", "to", True)}
 
     @route("/api/follows", "POST")
     def request_follow(pid):
@@ -122,12 +145,16 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
     def claimed_keys(pid):
         return {c["key"] for c in challenges.find({"user": pid, "claimed": True, "key": {"$exists": True}})}
 
-    def progress(c):
+    def progress(c, loaded=None):
         d = find_challenge(c["key"])
         query = {"user": c["user"], "start": {"$gte": c["start"], "$lte": c["end"]}}
         if d["kind"] != "multi":
             query["type"] = d["sport"]
-        rows = list(db["gps_activities"].find(query, {"type": 1, "date": 1, "distance_m": 1, "seconds": 1}))
+        if loaded is None:
+            rows = list(db["gps_activities"].find(query, {"type": 1, "date": 1, "distance_m": 1, "seconds": 1}))
+        else:
+            rows = [r for r in loaded if c["start"] <= r["start"] <= c["end"]
+                    and (d["kind"] == "multi" or r["type"] == d["sport"])]
         if d["kind"] == "multi":
             days = {}
             for r in rows:
@@ -150,6 +177,10 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
         shown = ["walking", "running", "cycling", request.args.get("sport", "cricket")]
         shown += [k.split(":")[0] for k in rows if ":" in k]
         defs = [d for sport in dict.fromkeys(shown) if sport in sports for d in ladder(sport)] + EVENTS
+        loaded = list(db["gps_activities"].find(
+            {"user": pid, "start": {"$gte": min(c["start"] for c in rows.values())}},
+            {"type": 1, "date": 1, "distance_m": 1, "seconds": 1, "start": 1})) if rows else []
+        shared = {p["ref"] for p in posts.find({"user": pid, "kind": "badge"}, {"ref": 1})}
         items = []
         for d in defs:
             c = rows.get(d["key"])
@@ -158,9 +189,9 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
             item = dict(d, locked=not set(d["needs"]) <= done, after=[find_challenge(k)["name"] for k in d["needs"]])
             if c:
                 left = (c["end"].replace(tzinfo=None) - now).total_seconds()
-                item.update(id=str(c["_id"]), progress=progress(c), claimed=c["claimed"],
+                item.update(id=str(c["_id"]), progress=progress(c, loaded), claimed=c["claimed"],
                             days_left=int(left // 86400) + 1 if left > 0 else 0,
-                            posted=bool(posts.find_one({"user": pid, "kind": "badge", "ref": str(c["_id"])})))
+                            posted=str(c["_id"]) in shared)
             items.append(item)
         return {"items": items}
 
@@ -248,14 +279,25 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
     @route("/api/feed", "GET")
     def feed(pid):
         ids = [f["to"] for f in follows.find({"from": pid, "accepted": True})] + [pid]  # own posts too, to see replies
+        found = list(posts.find({"user": {"$in": ids}, "visibility": {"$in": VISIBLE}},
+                                {"route": 0}).sort("created", -1).limit(30))
+        keys, hidden = [p["_id"] for p in found], blocked(pid)
+        who = names([p["user"] for p in found])
+        like_count, liked, comment_count = {}, set(), {}
+        for row in likes.find({"post": {"$in": keys}}, {"post": 1, "user": 1}):
+            like_count[row["post"]] = like_count.get(row["post"], 0) + 1
+            if row["user"] == pid:
+                liked.add(row["post"])
+        for row in comments.find({"post": {"$in": keys}}, {"post": 1, "user": 1}):
+            if row["user"] not in hidden:
+                comment_count[row["post"]] = comment_count.get(row["post"], 0) + 1
         out = []
-        for p in posts.find({"user": {"$in": ids}, "visibility": {"$in": VISIBLE}}).sort("created", -1).limit(50):
+        for p in found:
             s = p.get("snapshot", {})  # no route or location in the feed
-            out.append({"key": p["_id"], "user": p["user"], "name": first_name(p["user"]), "title": p["title"], "date": p["date"], "caption": p.get("caption", ""),
-                        "distance_m": s.get("distance_m"), "seconds": s.get("seconds"),
-                        "likes": likes.count_documents({"post": p["_id"]}),
-                        "liked": bool(likes.find_one({"_id": f"{p['_id']}|{pid}"})),
-                        "comments": comments.count_documents({"post": p["_id"], "user": {"$nin": list(blocked(pid))}})})
+            k = p["_id"]
+            out.append({"key": k, "user": p["user"], "name": who[p["user"]], "title": p["title"], "date": p["date"],
+                        "caption": p.get("caption", ""), "distance_m": s.get("distance_m"), "seconds": s.get("seconds"),
+                        "likes": like_count.get(k, 0), "liked": k in liked, "comments": comment_count.get(k, 0)})
         return {"items": out}
 
     @route("/api/feed/<key>/like", "PUT")

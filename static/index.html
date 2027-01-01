@@ -3692,7 +3692,7 @@ $("hmRecord").onclick=function(){goTab("track");};
 function sErr(e){if(e&&e.status===401){sessionExpired();return;}toast(e&&e.status?e.message:"Connect to the internet and try again.");}
 function sBtn(label,fn){var b=el("button","chip",label);b.type="button";b.onclick=fn;return b;}
 function sureBtn(label,fn){var b=sBtn(label,function(){if(b.textContent==="Tap again"){fn();return;}b.textContent="Tap again";setTimeout(function(){b.textContent=label;},3000);});return b;}
-function sCall(method,path,body){return api(method,path,body||{}).then(function(){pollRequests();if(section==="social")loadSocial();if(section==="challenge")loadChallenges();}).catch(sErr);}
+function sCall(method,path,body){return api(method,path,body||{}).then(function(){lastPoll=0;pollRequests();if(section==="social")loadSocial();if(section==="challenge")loadChallenges();}).catch(sErr);}
 function personRow(u,buttons){var r=el("div","sline");r.appendChild(el("span","",u.name+" ("+u.id+")"));buttons.forEach(function(b){r.appendChild(b);});return r;}
 function group(box,title,list,buttons){
   if(!list.length)return;
@@ -3703,7 +3703,6 @@ function group(box,title,list,buttons){
 function loadSocial(){
   var pid=me.profile_id;
   $("socMe").textContent="Your profile ID: "+pid;
-  search();
   return Promise.all([api("GET","/api/follows"),api("GET","/api/blocks"),api("GET","/api/feed")]).then(function(r){
     if(!me||me.profile_id!==pid)return;
     var f=r[0],box=$("socPeople"),path=function(u){return "/api/follows/"+encodeURIComponent(u.id);};
@@ -3794,16 +3793,18 @@ function challengeCard(x){
   }
   card.appendChild(row);return card;
 }
-var chFilter="walking";
-function loadChallenges(){
+var chFilter="walking",chData=null;
+function loadChallenges(cached){
   var pick=$("chSport");
   if(!pick.options.length){
     SPORT_IDS.forEach(function(id){if(["walking","running","cycling"].indexOf(id)<0){var o=el("option","",ACT_ICON[id]+" "+ACT_CFG[id].label);o.value=id;pick.appendChild(o);}});
     pick.value="cricket";
   }
   pick.hidden=chFilter!=="other";
-  return api("GET","/api/challenges?sport="+encodeURIComponent(pick.value)).then(function(r){
-    var box=$("chList");box.innerHTML="";
+  var box=$("chList");
+  if(!cached&&!box.firstChild)box.appendChild(el("div","hint","Loading\u2026"));
+  return (cached&&chData?Promise.resolve(chData):api("GET","/api/challenges?sport="+encodeURIComponent(pick.value))).then(function(r){
+    chData=r;box.innerHTML="";
     var list=r.items.filter(function(x){
       if(chFilter==="events")return x.kind!=="total";
       return x.kind==="total"&&x.sport===(chFilter==="other"?pick.value:chFilter);
@@ -3811,12 +3812,12 @@ function loadChallenges(){
     list.forEach(function(x){box.appendChild(challengeCard(x));});
   }).catch(sErr);
 }
-$("chSport").onchange=loadChallenges;
+$("chSport").onchange=function(){loadChallenges();};
 Array.prototype.forEach.call(document.querySelectorAll("#chFilter .chip"),function(b){
   b.onclick=function(){
     chFilter=b.getAttribute("data-f");
     Array.prototype.forEach.call(document.querySelectorAll("#chFilter .chip"),function(c){c.classList.toggle("on",c===b);});
-    $("chList").innerHTML="";loadChallenges();
+    loadChallenges(true);
   };
 });
 
@@ -3835,8 +3836,8 @@ function loadBadges(){
   }).catch(function(){box.appendChild(el("div","hint","Connect to the internet to see your badges."));});
 }
 
-var reqs=[];
-function feedTab(){reqs=[];["socPeople","socFeed","socFound","chList"].forEach(function(i){$(i).innerHTML="";});$("socId").value="";}
+var reqs=[],lastPoll=0;
+function feedTab(){reqs=[];chData=null;lastPoll=0;["socPeople","socFeed","socFound","chList"].forEach(function(i){$(i).innerHTML="";});$("socId").value="";}
 function search(){
   var q=$("socId").value.trim();
   return api("GET","/api/people?q="+encodeURIComponent(q)).then(function(r){
@@ -3854,7 +3855,8 @@ $("socForm").onsubmit=function(ev){ev.preventDefault();search();};
 
 /* follow requests: bell dot, bell list and a phone notification for each new one */
 function pollRequests(){
-  if(!loggedIn||!navigator.onLine)return;
+  if(!loggedIn||!navigator.onLine||document.hidden||Date.now()-lastPoll<170000)return;   // about every 3 minutes
+  lastPoll=Date.now();
   var pid=me.profile_id,key=skey()+".reqs";
   api("GET","/api/follows").then(function(f){
     if(!me||me.profile_id!==pid)return;
