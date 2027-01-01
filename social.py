@@ -1,8 +1,10 @@
 """Follow requests, followers' feed, likes and comments."""
 from bson import ObjectId
+import re
+
 from flask import request
 
-def register(app, db, current_user, utcnow, hit):
+def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None):
     follows, posts, users = db["follows"], db["posts"], db["users"]
     likes, comments = db["likes"], db["comments"]
     VISIBLE = ["followers", "link"]
@@ -61,10 +63,40 @@ def register(app, db, current_user, utcnow, hit):
         if hit(f"follow:{pid}", 3600) > 30:
             return {"error": "Too many requests. Please try again later."}, 429
         other = str(body().get("profile_id") or "").strip()
+        ref = str(body().get("ref") or "")        # a search result
+        if ObjectId.is_valid(ref):
+            other = (users.find_one({"_id": ObjectId(ref)}, {"profile_id": 1}) or {}).get("profile_id", "")
         # same answer whether or not the ID exists, so IDs cannot be probed
         if other != pid and other not in blocked(pid) and users.find_one({"profile_id": other}, {"_id": 1}):
             follows.update_one({"_id": f"{pid}>{other}"},
                                {"$setOnInsert": {"from": pid, "to": other, "accepted": False}}, upsert=True)
+        return {"ok": True}
+
+    @route("/api/people", "GET")
+    def search(pid):
+        """Name (partial), or an exact mobile number or profile ID. Never returns those private fields."""
+        if hit(f"search:{pid}", 3600) > 120:
+            return {"error": "Too many searches. Please try again later."}, 429
+        q = request.args.get("q", "").strip()[:60]
+        hidden = bool((users.find_one({"profile_id": pid}) or {}).get("hidden"))
+        if len(q) < 3:
+            return {"people": [], "hidden": hidden}
+        match = [{"profile_id": q}, {"name": {"$regex": re.escape(q), "$options": "i"}, "hidden": {"$ne": True}}]
+        mobile = norm_mobile(q)
+        if mobile:
+            match.append({"mobile": mobile, "hidden": {"$ne": True}})
+        skip, people = blocked(pid) | {pid}, []
+        for u in users.find({"$or": match}, {"profile_id": 1, "name": 1}).limit(40):
+            if u["profile_id"] in skip:
+                continue
+            f = follows.find_one({"_id": f"{pid}>{u['profile_id']}"})
+            people.append({"ref": str(u["_id"]), "name": u.get("name", "An athlete"),
+                           "state": "" if not f else "Following" if f["accepted"] else "Requested"})
+        return {"people": people[:20], "hidden": hidden}
+
+    @route("/api/people/me", "PUT")
+    def set_hidden(pid):
+        users.update_one({"profile_id": pid}, {"$set": {"hidden": bool(body().get("hidden"))}})
         return {"ok": True}
 
     @route("/api/follows/<other>", "PUT")

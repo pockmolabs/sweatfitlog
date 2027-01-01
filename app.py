@@ -1715,7 +1715,7 @@ def admin_stats():
     })
 
 
-social.register(app, db, current_user, utcnow, hit)
+social.register(app, db, current_user, utcnow, hit, norm_mobile)
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000)
