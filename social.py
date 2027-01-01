@@ -90,13 +90,28 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
                  "needs": [] if i < 2 else [f"{sport}:0", f"{sport}:1"] if i == 2 else [f"{sport}:{i - 1}"]}
                 for i in range(5)]
 
+    def event(key, sport, name, level, needs, target, unit, kind="single", legs=()):
+        return {"key": key, "sport": sport, "name": name, "level": level, "needs": needs, "target": target,
+                "unit": unit, "kind": kind, "legs": list(legs)}
+
+    def multi(key, name, level, needs, legs, unit):      # every leg on the same day; swim in seconds, others metres
+        return event(key, key, name, level, needs, len(legs), "legs in one day (" + unit + ")", "multi", legs)
+
     EVENTS = [
-        {"key": "half", "sport": "running", "name": "Half Marathon Hero", "level": "Gold", "kind": "single",
-         "target": 21.1, "unit": "km in one run", "needs": ["running:1"]},
-        {"key": "marathon", "sport": "running", "name": "Marathon Legend", "level": "Diamond", "kind": "single",
-         "target": 42.2, "unit": "km in one run", "needs": ["half"]},
-        {"key": "triathlon", "sport": "triathlon", "name": "Triathlon Titan", "level": "Platinum", "kind": "tri",
-         "target": 3, "unit": "legs in one day (swim 15 min, ride 20 km, run 5 km)", "needs": ["running:0", "cycling:1"]},
+        event("5k", "running", "5K Dash", "Bronze", [], 5, "km in one run"),
+        event("10k", "running", "10K Charger", "Silver", ["5k"], 10, "km in one run"),
+        event("half", "running", "Half Marathon Hero", "Gold", ["running:1"], 21.1, "km in one run"),
+        event("marathon", "running", "Marathon Legend", "Diamond", ["half"], 42.2, "km in one run"),
+        event("ultra", "running", "Ultra Beast", "Diamond", ["marathon"], 50, "km in one run"),
+        event("century", "cycling", "Century Ride", "Diamond", ["cycling:2"], 100, "km in one ride"),
+        multi("duathlon", "Duathlon Dynamo", "Gold", ["running:0", "cycling:0"],
+              [("running", 7500), ("cycling", 20000)], "run 7.5 km, ride 20 km"),
+        multi("aquathlon", "Aquathlon Ace", "Silver", ["running:0"],
+              [("swim", 900), ("running", 5000)], "swim 15 min, run 5 km"),
+        multi("aquabike", "Aquabike Pro", "Silver", ["cycling:0"],
+              [("swim", 900), ("cycling", 20000)], "swim 15 min, ride 20 km"),
+        multi("triathlon", "Triathlon Titan", "Platinum", ["running:0", "cycling:1"],
+              [("swim", 900), ("cycling", 20000), ("running", 5000)], "swim 15 min, ride 20 km, run 5 km"),
     ]
 
     def find_challenge(key):
@@ -110,16 +125,15 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
     def progress(c):
         d = find_challenge(c["key"])
         query = {"user": c["user"], "start": {"$gte": c["start"], "$lte": c["end"]}}
-        if d["kind"] != "tri":
+        if d["kind"] != "multi":
             query["type"] = d["sport"]
         rows = list(db["gps_activities"].find(query, {"type": 1, "date": 1, "distance_m": 1, "seconds": 1}))
-        if d["kind"] == "tri":
+        if d["kind"] == "multi":
             days = {}
             for r in rows:
                 t = days.setdefault(r.get("date"), {})
                 t[r["type"]] = t.get(r["type"], 0) + (r.get("seconds", 0) if r["type"] == "swim" else r.get("distance_m", 0))
-            return max([(t.get("swim", 0) >= 900) + (t.get("cycling", 0) >= 20000) + (t.get("running", 0) >= 5000)
-                        for t in days.values()], default=0)
+            return max([sum(t.get(sport, 0) >= goal for sport, goal in d["legs"]) for t in days.values()], default=0)
         if d["kind"] == "single":
             return round(max([r.get("distance_m", 0) for r in rows], default=0) / 1000, 2)
         field, per = ("distance_m", 1000) if d["unit"] == "km" else ("seconds", 3600)
@@ -139,6 +153,8 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, spo
         items = []
         for d in defs:
             c = rows.get(d["key"])
+            if not c and not set(d["needs"]) <= done:
+                continue          # locked challenges stay hidden until the earlier ones are claimed
             item = dict(d, locked=not set(d["needs"]) <= done, after=[find_challenge(k)["name"] for k in d["needs"]])
             if c:
                 left = (c["end"].replace(tzinfo=None) - now).total_seconds()
