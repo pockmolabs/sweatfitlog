@@ -270,7 +270,7 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
 .gpsbar.lifted{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
 .toast{bottom:calc(92px + env(safe-area-inset-bottom,0px))}
 .botnav{position:fixed;left:0;right:0;bottom:0;z-index:48;display:flex;justify-content:space-around;align-items:flex-end;background:var(--card);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px))}
-.nb{flex:1;background:none;border:none;color:var(--muted);font:inherit;font-size:.68rem;font-weight:600;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 0;cursor:pointer}
+.nb{flex:1;min-width:0;background:none;border:none;color:var(--muted);font:inherit;font-size:.62rem;font-weight:600;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 0;cursor:pointer}
 .nb svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .nb.on{color:var(--accent)}
 .nb.rec .recdot{width:48px;height:48px;border-radius:50%;background:var(--accent-bg);display:flex;align-items:center;justify-content:center;margin-top:-20px;box-shadow:0 4px 12px rgba(63,185,80,.4);border:3px solid var(--card)}
@@ -444,6 +444,14 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
 
   <!-- ===== Tracker ===== -->
   <div id="appView" hidden>
+    <div id="challengeSec" hidden>
+      <div class="card">
+        <div class="hint">Accept a challenge and finish it within 30 days. Only activities started after you accept count.</div>
+        <div class="sline"><span>Other sport</span><select id="chSport" aria-label="Other sport"></select></div>
+      </div>
+      <div id="chList"></div>
+    </div>
+
     <div id="socialSec" hidden>
       <div class="card">
         <form class="sline" id="socForm"><input id="socId" placeholder="Name, mobile number or profile ID" aria-label="Search people" autocomplete="off"><button class="btn small" type="submit">Search</button></form>
@@ -452,10 +460,6 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
         <div class="hint" id="socMe"></div>
         <div id="socPeople"></div>
       </div>
-      <details class="card" id="chBox"><summary><b>Challenges and badges</b></summary>
-        <div class="hint">Time an exercise on 7, 21 or 50 different days to earn Bronze, Silver or Gold.</div>
-        <div id="chList"></div>
-      </details>
       <h2 class="feedh">Followers and following posts</h2>
       <div id="socFeed"></div>
     </div>
@@ -864,9 +868,10 @@ body.has-nav.bar-r.bar-g{padding-bottom:calc(228px + env(safe-area-inset-bottom,
 <nav class="botnav" id="botnav" hidden aria-label="Main">
   <button class="nb on" data-tab="home" type="button"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg><span>Home</span></button>
   <button class="nb" data-tab="work" type="button"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9z"/><path d="M9 12h6M9 16h4"/></svg><span>Plan</span></button>
-  <button class="nb rec" data-tab="track" type="button"><span class="recdot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="#01091a" stroke="none"/></svg></span><span>Record</span></button>
-  <button class="nb" data-tab="dash" type="button"><svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6M3 20h18"/></svg><span>Progress</span></button>
   <button class="nb" data-tab="social" type="button"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="10" r="2"/><path d="M3 20c1-6 11-6 12 0M16 15c3 0 5 2 5 4"/></svg><span>Social</span></button>
+  <button class="nb rec" data-tab="track" type="button"><span class="recdot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="#01091a" stroke="none"/></svg></span><span>Record</span></button>
+  <button class="nb" data-tab="challenge" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="6"/><path d="M8.5 14L7 22l5-3 5 3-1.5-8"/></svg><span>Challenge</span></button>
+  <button class="nb" data-tab="dash" type="button"><svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6M3 20h18"/></svg><span>Progress</span></button>
   <button class="nb" data-tab="you" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 15-5 16 0"/></svg><span>You</span></button>
 </nav>
 
@@ -1260,7 +1265,7 @@ function enter(p,unverified){
   var tab="home";try{tab=localStorage.getItem(skey()+".tab")||"home";}catch(e){}
   showView("app");
   if(tab==="you"){showSection("home");renderProfile();showView("profile");setNav("you");saveTab("you");}
-  else showSection(["home","work","track","dash","social"].indexOf(tab)>=0?tab:"home");
+  else showSection(["home","work","track","dash","social","challenge"].indexOf(tab)>=0?tab:"home");
   updateRunUI();updateGpsBar();
   maybeOnboard();
   updateBell();
@@ -1613,9 +1618,9 @@ function saveTab(t){try{localStorage.setItem(skey()+".tab",t);}catch(e){}}
 function showSection(s){
   if(s!=="track")readyOpen=false;
   section=s;saveTab(s);
-  $("homeSec").hidden=(s!=="home");$("socialSec").hidden=(s!=="social");$("workSec").hidden=(s!=="work");$("trackSec").hidden=(s!=="track");$("dashSec").hidden=(s!=="dash");
+  $("homeSec").hidden=(s!=="home");$("socialSec").hidden=(s!=="social");$("challengeSec").hidden=(s!=="challenge");$("workSec").hidden=(s!=="work");$("trackSec").hidden=(s!=="track");$("dashSec").hidden=(s!=="dash");
   setNav(s);
-  if(s==="dash")renderDash();else if(s==="track")initTrackView();else if(s==="home")renderHome();else if(s==="social")loadSocial();else render();
+  if(s==="dash")renderDash();else if(s==="track")initTrackView();else if(s==="home")renderHome();else if(s==="social")loadSocial();else if(s==="challenge")loadChallenges();else render();
   updateRunUI();window.scrollTo(0,0);
 }
 
@@ -3674,7 +3679,7 @@ $("hmRecord").onclick=function(){goTab("track");};
 function sErr(e){if(e&&e.status===401){sessionExpired();return;}toast(e&&e.status?e.message:"Connect to the internet and try again.");}
 function sBtn(label,fn){var b=el("button","chip",label);b.type="button";b.onclick=fn;return b;}
 function sureBtn(label,fn){var b=sBtn(label,function(){if(b.textContent==="Tap again"){fn();return;}b.textContent="Tap again";setTimeout(function(){b.textContent=label;},3000);});return b;}
-function sCall(method,path,body){return api(method,path,body||{}).then(function(){pollRequests();if(section==="social")loadSocial();}).catch(sErr);}
+function sCall(method,path,body){return api(method,path,body||{}).then(function(){pollRequests();if(section==="social")loadSocial();if(section==="challenge")loadChallenges();}).catch(sErr);}
 function personRow(u,buttons){var r=el("div","sline");r.appendChild(el("span","",u.name+" ("+u.id+")"));buttons.forEach(function(b){r.appendChild(b);});return r;}
 function group(box,title,list,buttons){
   if(!list.length)return;
@@ -3685,7 +3690,7 @@ function group(box,title,list,buttons){
 function loadSocial(){
   var pid=me.profile_id;
   $("socMe").textContent="Your profile ID: "+pid;
-  search();loadChallenges();
+  search();
   return Promise.all([api("GET","/api/follows"),api("GET","/api/blocks"),api("GET","/api/feed")]).then(function(r){
     if(!me||me.profile_id!==pid)return;
     var f=r[0],box=$("socPeople"),path=function(u){return "/api/follows/"+encodeURIComponent(u.id);};
@@ -3737,33 +3742,59 @@ function socialCard(it){
   c.appendChild(act);c.appendChild(cm);return c;
 }
 /* ---------- challenges and badges ---------- */
-function badgeCard(name,tier,days){
+var CH_COLORS={Bronze:"#cd7f32",Silver:"#c0c8d0",Gold:"#ffd24a",Platinum:"#7fe0d4",Diamond:"#8ec5ff"};
+function chIcon(x){return x.kind==="tri"?"\uD83C\uDFCA\uD83D\uDEB4\uD83C\uDFC3":(ACT_ICON[x.sport]||"\uD83C\uDFC5");}
+function badgeCard(x){
   var cv=document.createElement("canvas");cv.width=cv.height=1080;
-  var c=cv.getContext("2d");c.fillStyle="#0d1117";c.fillRect(0,0,1080,1080);
-  c.fillStyle={Bronze:"#cd7f32",Silver:"#c0c8d0",Gold:"#ffd24a"}[tier];c.beginPath();c.arc(540,390,220,0,7);c.fill();
-  c.textAlign="center";c.fillStyle="#0d1117";c.font="bold 180px sans-serif";c.fillText("\u2605",540,450);
-  c.fillStyle="#fff";c.font="bold 72px sans-serif";c.fillText(tier+" badge",540,730);
-  c.font="52px sans-serif";c.fillText(name,540,815,960);
-  c.fillStyle="#3fb950";c.font="40px sans-serif";c.fillText(me.name+" \u00b7 "+days+" days",540,900,960);
-  c.fillText("SweatFitLog",540,1010);return cv;
+  var c=cv.getContext("2d"),col=CH_COLORS[x.level];c.fillStyle="#0d1117";c.fillRect(0,0,1080,1080);
+  c.fillStyle=col;c.beginPath();
+  for(var i=0;i<6;i++){var a=Math.PI/3*i-Math.PI/2;c.lineTo(540+270*Math.cos(a),380+270*Math.sin(a));}
+  c.fill();c.fillStyle="#0d1117";c.beginPath();c.arc(540,380,190,0,7);c.fill();
+  c.textAlign="center";c.textBaseline="middle";c.fillStyle="#fff";c.font=(x.kind==="tri"?"100px":"210px")+" sans-serif";c.fillText(chIcon(x),540,390);
+  c.font="bold 76px sans-serif";c.fillText(x.name,540,745,980);
+  c.fillStyle=col;c.font="48px sans-serif";c.fillText(x.level+" \u00b7 "+x.target+" "+x.unit,540,835,980);
+  c.fillStyle="#fff";c.font="44px sans-serif";c.fillText(me.name,540,925,980);
+  c.fillStyle="#3fb950";c.fillText("SweatFitLog",540,1005);return cv;
+}
+function challengeCard(x){
+  var card=el("div","card"),top=el("div","sline"),icon=el("div","av",chIcon(x)),info=el("span"),row=el("div","sline");
+  icon.style.background=x.claimed?CH_COLORS[x.level]:"transparent";icon.style.border="3px solid "+CH_COLORS[x.level];icon.style.flex="none";
+  if(x.kind==="tri")icon.style.fontSize=".6rem";
+  info.appendChild(el("b","",x.name));info.appendChild(el("div","hint",x.level+" \u00b7 "+x.target+" "+x.unit));
+  top.appendChild(icon);top.appendChild(info);card.appendChild(top);
+  var path="/api/challenges/"+x.id;
+  if(!x.id){
+    if(x.locked)card.appendChild(el("div","hint","\uD83D\uDD12 Unlocks after: "+x.after.join(" and ")));
+    else row.appendChild(sBtn("Accept",function(){sCall("POST","/api/challenges",{key:x.key});}));
+  }else if(x.claimed){
+    var img=function(download){shareCanvas(badgeCard(x),"sweatfitlog-badge.jpg",x.name,download);};
+    row.appendChild(el("span","","Earned"));
+    if(!x.posted)row.appendChild(sBtn("Post",function(){sCall("POST",path+"/post");}));
+    row.appendChild(sBtn("Download",function(){img(true);}));row.appendChild(sBtn("Share",function(){img(false);}));
+  }else{
+    var done=x.progress>=x.target;
+    row.appendChild(el("span","",x.progress+" / "+x.target+(done?" \u00b7 completed":x.days_left?" \u00b7 "+x.days_left+" days left":" \u00b7 expired")));
+    if(done)row.appendChild(sBtn("Claim badge",function(){sCall("POST",path+"/claim");}));
+    row.appendChild(sureBtn("Remove",function(){sCall("DELETE",path);}));
+  }
+  card.appendChild(row);return card;
 }
 function loadChallenges(){
-  return api("GET","/api/challenges").then(function(r){
-    var box=$("chList");box.innerHTML="";
-    allExercises().forEach(function(e){
-      var name=e[0],n=r.days[name]||0,tiers=Object.keys(r.tiers).sort(function(a,b){return r.tiers[a]-r.tiers[b];});
-      var next=tiers.filter(function(t){return n<r.tiers[t];})[0];
-      var row=el("div","sline");row.appendChild(el("span","",name+": "+(next?n+"/"+r.tiers[next]+" days to "+next:n+" days, all earned")));box.appendChild(row);
-      tiers.filter(function(t){return n>=r.tiers[t];}).forEach(function(t){
-        var b=el("div","sline"),id=r.posted[name+"|"+t];b.appendChild(el("span","","\uD83C\uDFC5 "+t));
-        var img=function(download){shareCanvas(badgeCard(name,t,r.tiers[t]),"sweatfitlog-badge-"+t.toLowerCase()+".jpg","My "+t+" badge",download);};
-        b.appendChild(id?sureBtn("Remove post",function(){sCall("DELETE","/api/posts/"+id);}):sBtn("Post",function(){sCall("POST","/api/challenges/post",{name:name,tier:t});}));
-        b.appendChild(sBtn("Download",function(){img(true);}));b.appendChild(sBtn("Share",function(){img(false);}));
-        box.appendChild(b);
-      });
+  var pick=$("chSport");
+  if(!pick.options.length){
+    SPORT_IDS.forEach(function(id){if(["walking","running","cycling"].indexOf(id)<0){var o=el("option","",ACT_ICON[id]+" "+ACT_CFG[id].label);o.value=id;pick.appendChild(o);}});
+    pick.value="cricket";
+  }
+  return api("GET","/api/challenges?sport="+encodeURIComponent(pick.value)).then(function(r){
+    var box=$("chList"),group="";box.innerHTML="";
+    r.items.forEach(function(x){
+      var g=x.kind!=="total"?"Race events":ACT_CFG[x.sport].label;
+      if(g!==group){group=g;box.appendChild(el("h2","feedh",g));}
+      box.appendChild(challengeCard(x));
     });
   }).catch(sErr);
 }
+$("chSport").onchange=loadChallenges;
 
 var reqs=[];
 function feedTab(){reqs=[];["socPeople","socFeed","socFound","chList"].forEach(function(i){$(i).innerHTML="";});$("socId").value="";}

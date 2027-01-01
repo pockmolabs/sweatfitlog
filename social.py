@@ -1,10 +1,11 @@
+from datetime import timedelta
 """Follow requests, followers' feed, likes and comments."""
 from bson import ObjectId
 import re
 
 from flask import request
 
-def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None):
+def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None, sports=()):
     follows, posts, users = db["follows"], db["posts"], db["users"]
     likes, comments = db["likes"], db["comments"]
     VISIBLE = ["followers", "link"]
@@ -72,31 +73,121 @@ def register(app, db, current_user, utcnow, hit, norm_mobile=lambda m: None):
                                {"$setOnInsert": {"from": pid, "to": other, "accepted": False}}, upsert=True)
         return {"ok": True}
 
-    TIERS = {"Bronze": 7, "Silver": 21, "Gold": 50}   # different days with a timed session
+    LEVELS = ("Bronze", "Silver", "Gold", "Platinum", "Diamond")
+    KMS = (5, 10, 25, 50, 100)
+    HOURS = (1, 2, 5, 10, 20)        # every other sport, cricket included
+    NAMES = {"walking": ("First Steps", "Street Strider", "Trail Walker", "Road Warrior", "Century Walker"),
+             "running": ("Spark Runner", "Pace Setter", "Road Racer", "Endurance Ace", "Century Runner"),
+             "cycling": ("Pedal Starter", "Chain Breaker", "Road Rider", "Tour Rider", "Century Cyclist")}
+    challenges = db["challenges"]
 
-    def exercise_days(pid):
-        days = {}
-        for s in db["exercise_sessions"].find({"user": pid}, {"name": 1, "date": 1}):
-            days.setdefault(s["name"], set()).add(s["date"])
-        return {name: len(d) for name, d in days.items()}
+    def ladder(sport):
+        """Levels 1 and 2 are open from the start; each later one needs the level(s) before it."""
+        label = sport.replace("_", " ").title()
+        names = NAMES.get(sport) or [f"{label} {w}" for w in ("Rookie", "Regular", "Contender", "Champion", "Legend")]
+        return [{"key": f"{sport}:{i}", "sport": sport, "name": names[i], "level": LEVELS[i], "kind": "total",
+                 "target": (KMS if sport in NAMES else HOURS)[i], "unit": "km" if sport in NAMES else "hours",
+                 "needs": [] if i < 2 else [f"{sport}:0", f"{sport}:1"] if i == 2 else [f"{sport}:{i - 1}"]}
+                for i in range(5)]
+
+    EVENTS = [
+        {"key": "half", "sport": "running", "name": "Half Marathon Hero", "level": "Gold", "kind": "single",
+         "target": 21.1, "unit": "km in one run", "needs": ["running:1"]},
+        {"key": "marathon", "sport": "running", "name": "Marathon Legend", "level": "Diamond", "kind": "single",
+         "target": 42.2, "unit": "km in one run", "needs": ["half"]},
+        {"key": "triathlon", "sport": "triathlon", "name": "Triathlon Titan", "level": "Platinum", "kind": "tri",
+         "target": 3, "unit": "legs in one day (swim 15 min, ride 20 km, run 5 km)", "needs": ["running:0", "cycling:1"]},
+    ]
+
+    def find_challenge(key):
+        sport = key.split(":")[0]
+        pool = EVENTS + (ladder(sport) if sport in sports else [])
+        return next((d for d in pool if d["key"] == key), None)
+
+    def claimed_keys(pid):
+        return {c["key"] for c in challenges.find({"user": pid, "claimed": True, "key": {"$exists": True}})}
+
+    def progress(c):
+        d = find_challenge(c["key"])
+        query = {"user": c["user"], "start": {"$gte": c["start"], "$lte": c["end"]}}
+        if d["kind"] != "tri":
+            query["type"] = d["sport"]
+        rows = list(db["gps_activities"].find(query, {"type": 1, "date": 1, "distance_m": 1, "seconds": 1}))
+        if d["kind"] == "tri":
+            days = {}
+            for r in rows:
+                t = days.setdefault(r.get("date"), {})
+                t[r["type"]] = t.get(r["type"], 0) + (r.get("seconds", 0) if r["type"] == "swim" else r.get("distance_m", 0))
+            return max([(t.get("swim", 0) >= 900) + (t.get("cycling", 0) >= 20000) + (t.get("running", 0) >= 5000)
+                        for t in days.values()], default=0)
+        if d["kind"] == "single":
+            return round(max([r.get("distance_m", 0) for r in rows], default=0) / 1000, 2)
+        field, per = ("distance_m", 1000) if d["unit"] == "km" else ("seconds", 3600)
+        return round(sum(r.get(field, 0) for r in rows) / per, 2)
+
+    def mine(pid, cid):
+        return challenges.find_one({"_id": ObjectId(cid), "user": pid}) if ObjectId.is_valid(cid) else None
 
     @route("/api/challenges", "GET")
-    def challenges(pid):
-        posted = {p["ref"]: p["id"] for p in posts.find({"user": pid, "kind": "badge"})}
-        return {"tiers": TIERS, "days": exercise_days(pid), "posted": posted}
+    def list_challenges(pid):
+        now = utcnow().replace(tzinfo=None)
+        rows = {c["key"]: c for c in challenges.find({"user": pid, "key": {"$exists": True}})}
+        done = claimed_keys(pid)
+        shown = ["walking", "running", "cycling", request.args.get("sport", "cricket")]
+        shown += [k.split(":")[0] for k in rows if ":" in k]
+        defs = [d for sport in dict.fromkeys(shown) if sport in sports for d in ladder(sport)] + EVENTS
+        items = []
+        for d in defs:
+            c = rows.get(d["key"])
+            item = dict(d, locked=not set(d["needs"]) <= done, after=[find_challenge(k)["name"] for k in d["needs"]])
+            if c:
+                left = (c["end"].replace(tzinfo=None) - now).total_seconds()
+                item.update(id=str(c["_id"]), progress=progress(c), claimed=c["claimed"],
+                            days_left=int(left // 86400) + 1 if left > 0 else 0,
+                            posted=bool(posts.find_one({"user": pid, "kind": "badge", "ref": str(c["_id"])})))
+            items.append(item)
+        return {"items": items}
 
-    @route("/api/challenges/post", "POST")
-    def post_badge(pid):
-        name, tier = str(body().get("name") or ""), str(body().get("tier") or "")
-        if tier not in TIERS or exercise_days(pid).get(name, 0) < TIERS[tier]:
-            return {"error": "Badge not earned yet."}, 400
-        ref = f"{name}|{tier}"
-        if not posts.find_one({"user": pid, "kind": "badge", "ref": ref}):
-            new_id, now = "bdg-" + str(ObjectId()), utcnow()
-            posts.insert_one({"_id": f"{pid}:{new_id}", "user": pid, "id": new_id, "kind": "badge", "ref": ref,
-                              "date": now.date().isoformat(), "title": f"\U0001F3C5 {tier} badge: {name}",
-                              "caption": f"Completed on {TIERS[tier]} different days.", "visibility": "followers",
-                              "token": None, "snapshot": {}, "route": [], "created": now, "updated": now})
+    @route("/api/challenges", "POST")
+    def accept_challenge(pid):
+        d = find_challenge(str(body().get("key") or ""))
+        if not d:
+            return {"error": "Unknown challenge."}, 400
+        if not set(d["needs"]) <= claimed_keys(pid):
+            return {"error": "Complete the earlier level first."}, 400
+        if challenges.find_one({"user": pid, "key": d["key"]}):
+            return {"error": "You already accepted this challenge."}, 400
+        now = utcnow()
+        challenges.insert_one({"user": pid, "key": d["key"], "claimed": False, "start": now, "end": now + timedelta(days=30)})
+        return {"ok": True}
+
+    @route("/api/challenges/<cid>/claim", "POST")
+    def claim(pid, cid):
+        c = mine(pid, cid)
+        if not c or progress(c) < find_challenge(c["key"])["target"]:
+            return {"error": "Challenge not completed yet."}, 400
+        challenges.update_one({"_id": c["_id"]}, {"$set": {"claimed": True}})
+        return {"ok": True}
+
+    @route("/api/challenges/<cid>/post", "POST")
+    def post_badge(pid, cid):
+        c = mine(pid, cid)
+        if not c or not c["claimed"]:
+            return {"error": "Claim the badge first."}, 400
+        if not posts.find_one({"user": pid, "kind": "badge", "ref": cid}):
+            d, new_id, now = find_challenge(c["key"]), "bdg-" + str(ObjectId()), utcnow()
+            posts.insert_one({"_id": f"{pid}:{new_id}", "user": pid, "id": new_id, "kind": "badge", "ref": cid,
+                              "date": now.date().isoformat(), "title": f"\U0001F3C5 {d['name']}",
+                              "caption": f"Completed the {d['level']} challenge: {d['target']} {d['unit']}.",
+                              "visibility": "followers", "token": None, "snapshot": {}, "route": [],
+                              "created": now, "updated": now})
+        return {"ok": True}
+
+    @route("/api/challenges/<cid>", "DELETE")
+    def drop_challenge(pid, cid):
+        c = mine(pid, cid)
+        if c and not c["claimed"]:          # earned badges stay, so later levels stay unlocked
+            challenges.delete_one({"_id": c["_id"]})
         return {"ok": True}
 
     @route("/api/people", "GET")
